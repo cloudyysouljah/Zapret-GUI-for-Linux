@@ -173,6 +173,10 @@ def validate_resources() -> None:
         (CORE_DIR / "lists" / "telegram-ipset.txt", "Telegram IP runtime list"),
         (CORE_DIR / "utils" / "targets.txt", "auto-test targets"),
         (CORE_DIR / "utils" / "check_updates.enabled", "core update flag"),
+        (CORE_DIR / "linux" / "profiles" , "profiles folder"),
+        (CORE_DIR / "linux" / "common.sh", "common script"),
+        (CORE_DIR / "linux" / "stop.sh", "stop script"),
+        (CORE_DIR / "linux" / "nfqws", "Linux NFQWS binary"),
     ]
 
     for path, description in required_paths:
@@ -334,11 +338,21 @@ subprocess.run(cmd, check=True, cwd=str(ROOT))
 print("Build completed!", flush=True)
 
 src_exe = DIST_DIR / EXE_NAME
-assert src_exe.exists(), f"Build result not found: {src_exe}"
+src_bin = DIST_DIR / BASE_NAME
+if sys.platform == "win32":
+	assert src_exe.exists(), f"Build result not found: {src_exe}"
+elif sys.platform == "linux":
+	assert src_bin.exists(), f"Build result not found: {src_exe}"
 
 app_version = read_app_version()
-release_zip = write_release_zip(src_exe, app_version)
+if sys.platform == "win32":
+	release_zip = write_release_zip(src_exe, app_version)
+if sys.platform == "linux":
+	release_zip = write_release_zip(src_bin, app_version)
 
-print(f"\nReady exe: {src_exe}", flush=True)
+if sys.platform == "win32":
+	print(f"\nReady exe: {src_exe}", flush=True)
+if sys.platform == "linux":
+	print(f"\nReady bin: {src_bin}", flush=True)
 print(f"Ready release zip: {release_zip}", flush=True)
 print(f"Release zip SHA256: {file_sha256(release_zip)}", flush=True)

@@ -37,7 +37,10 @@ from telegram_proxy import TelegramProxyController
 from pathlib import Path
 
 def _app_dir_from_cli_or_default() -> str:
-	default_dir = os.path.join(os.path.expanduser('~'), 'ZapretGUI')
+	if sys.platform == "win32":
+		default_dir = os.path.join(os.path.expanduser('~'), 'ZapretGUI')
+	elif sys.platform == "linux":
+		default_dir = os.path.join(os.path.expanduser('~/.local/share'), 'ZapretGUI')
 	prefix = "--app-dir="
 	try:
 		for arg in sys.argv[1:]:
@@ -532,6 +535,8 @@ DNS_MALW_PROTECTED_HOSTS = {
 	"objects.githubusercontent.com",
 	"codeload.github.com",
 }
+
+NFQWS_BIN=f"{APP_DIR}/core/linux/nfqws"
 
 def _ensure_no_update_input(lines: int = 12) -> str:
 	try:
@@ -6104,8 +6109,9 @@ class AutoTestWorker(QThread):
 	finished_ok = pyqtSignal(dict)
 	finished_err = pyqtSignal(str)
 
-	def __init__(self, core_dir: str, presets: dict, parent=None):
+	def __init__(self, core_dir: str, presets: dict, parent=None, system = None):
 		super().__init__(parent)
+		self.system = system
 		self.core_dir = core_dir
 		self.presets = dict(presets)
 		self._stop = False
@@ -6123,7 +6129,10 @@ class AutoTestWorker(QThread):
 				if self._stop:
 					return
 
-				ok = self._test_profile_fast(prof, timeout_per_profile=10.0)
+				if self.system == "win32":
+					ok = self._test_profile_fast(prof, timeout_per_profile=10.0)
+				elif self.system == "linux":
+					ok = self.linux_test_profile_fast(prof, timeout_per_profile=10.0)
 				if self._stop:
 					return
 
@@ -6133,12 +6142,17 @@ class AutoTestWorker(QThread):
 					bad.append(prof)
 
 				self.progress.emit(i, total, prof)
-
-			self._kill_winws()
+			if self.system == "win32":
+				self._kill_winws()
+			elif self.system == "linux":
+				self._kill_nfqws()
 			self.finished_ok.emit({"good": good, "bad": bad, "raw": "", "error": ""})
 
 		except Exception as e:
-			self._kill_winws()
+			if self.system == "win32":
+				self._kill_winws()
+			elif self.system == "linux":
+				self._kill_nfqws()
 			self.finished_err.emit(str(e))
 
 	def _test_profile_fast(self, profile_name: str, timeout_per_profile: float = 10.0) -> bool:
@@ -6221,6 +6235,95 @@ class AutoTestWorker(QThread):
 				except Exception:
 					pass
 
+	def linux_test_profile_fast(self, profile_name: str, timeout_per_profile: float = 10.0) -> bool:
+			self._kill_nfqws()
+			try:
+				time.sleep(0.4)
+			except Exception:
+				pass
+	
+			preset = self.presets[profile_name]
+			sh_name = os.path.splitext(os.path.basename(preset))[0] + ".sh"
+			sh = os.path.join(self.core_dir, "linux", "profiles", sh_name)
+			if not os.path.exists(sh):
+				return False
+	
+			try:
+				with open(AUTOLOG_FILE, "a", encoding="utf-8") as f:
+					f.write(f"\n\n===== PROFILE: {profile_name} =====\n")
+					f.write(f"SH: {sh}\n")
+					f.write(f"TIME: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+			except Exception:
+				pass
+	
+			inp_path = _ensure_no_update_input()
+	
+			env = os.environ.copy()
+			env["NFQWS_BIN"] = NFQWS_BIN
+			env["ZAPRETGUI_AUTOTEST"] = "1"
+			env["ZAPRETGUI_NOUPDATE"] = "1"
+			env["NO_UPDATE_CHECK"] = "1"
+	
+			proc = None
+			try:
+				with open(AUTOLOG_FILE, "a", encoding="utf-8") as log, open(inp_path, "r", encoding="ascii") as fin:
+
+					command = [
+						# "/usr/bin/pkexec",
+						# "/usr/bin/env",
+						# f"NFQWS_BIN={nfqws_path}",
+						# "ZAPRETGUI_NOUPDATE=1",
+						# "NO_UPDATE_CHECK=1",
+						"sudo",
+						"/bin/bash",
+						sh,
+					]
+
+					proc = subprocess.Popen(
+						command,
+						cwd=self.core_dir,
+						stdin=fin,
+						stdout=log,
+						stderr=subprocess.STDOUT,
+						env=env,
+						creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+						close_fds=True
+					)
+				start_deadline = time.time() + 12.0
+				while time.time() < start_deadline:
+					if self._stop:
+						return False
+					if self._is_nfqws_running():
+						break
+					time.sleep(0.1)
+				else:
+					self._alog("ERROR: nfqws did not start within 12s")
+					self._diag_winws_start_failure(sh)
+					return False
+	
+				time.sleep(0.6)
+	
+				ok_discord = self._quick_https("https://discord.com/api/v9/experiments", timeout=3.5)
+				ok_youtube = self._quick_https("https://www.youtube.com/generate_204", timeout=3.5)
+				return (ok_discord or ok_youtube)
+	
+			finally:
+				if self.system == "win32":
+					if proc and proc.poll() is None:
+						try:
+							subprocess.run(
+								["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+								stdout=subprocess.DEVNULL,
+								stderr=subprocess.DEVNULL
+							)
+						except Exception:
+							pass
+				elif self.system == "linux":
+					try:
+						self._kill_nfqws()
+					except Exception:
+						pass
+
 	def _is_winws_running(self) -> bool:
 		try:
 			out = subprocess.check_output(
@@ -6229,6 +6332,17 @@ class AutoTestWorker(QThread):
 				text=True
 			)
 			return "winws.exe" in out.lower()
+		except Exception:
+			return False
+
+	def _is_nfqws_running(self) -> bool:
+		try:
+			out = subprocess.check_output(
+				'pgrep -a -x nfqws',
+				shell=True,
+				text=True
+			)
+			return "nfqws" in out
 		except Exception:
 			return False
 
@@ -6318,6 +6432,16 @@ class AutoTestWorker(QThread):
 		try:
 			subprocess.run(
 				["taskkill", "/IM", "winws.exe", "/F"],
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL
+			)
+		except Exception:
+			pass
+
+	def _kill_nfqws(self):
+		try:
+			subprocess.run(
+				[f"{self.core_dir}/linux/stop.sh"],
 				stdout=subprocess.DEVNULL,
 				stderr=subprocess.DEVNULL
 			)
@@ -10387,7 +10511,10 @@ class MainWindow(QWidget):
 
 	def is_admin(self) -> bool:
 		try:
-			return bool(ctypes.windll.shell32.IsUserAnAdmin())
+			if self.system == "win32":
+				return bool(ctypes.windll.shell32.IsUserAnAdmin())
+			if self.system == "linux":
+				return bool(os.geteuid() == 0)
 		except Exception:
 			return False
 
@@ -10465,17 +10592,19 @@ class MainWindow(QWidget):
 			)
 			return
 
-		if not self.is_admin():
-			QMessageBox.warning(
-				self,
-				title,
-				"Автоподбор требует запуск приложения от администратора.\n"
-				"Закройте программу и запустите EXE через ПКМ -> Запуск от имени администратора."
-				if self.lang == "ru" else
-				"Auto selection requires running the app as Administrator.\n"
-				"Close the app and run the EXE: Right click -> Run as Administrator."
-			)
-			return
+
+		if self.system == "win32":
+			if not self.is_admin():
+				QMessageBox.warning(
+					self,
+					title,
+					"Автоподбор требует запуск приложения от администратора.\n"
+					"Закройте программу и запустите EXE через ПКМ -> Запуск от имени администратора."
+					if self.lang == "ru" else
+					"Auto selection requires running the app as Administrator.\n"
+					"Close the app and run the EXE: Right click -> Run as Administrator."
+				)
+				return
 
 		self._auto_cancelled = False
 
@@ -10547,7 +10676,7 @@ class MainWindow(QWidget):
 		self._eta_ms_per_profile = None
 		self._eta_last_done = 0
 		self._eta_last_elapsed_ms = 0
-		self._auto_worker = AutoTestWorker(self.core_dir, self.presets, parent=self)
+		self._auto_worker = AutoTestWorker(self.core_dir, self.presets, parent=self, system = self.system)
 		self._auto_worker.finished_ok.connect(self._on_auto_test_done)
 		self._auto_worker.finished_err.connect(self._on_auto_test_err)
 		self._auto_worker.progress.connect(self._on_auto_test_progress)
@@ -10760,29 +10889,30 @@ class MainWindow(QWidget):
 		QApplication.instance().quit()
 
 	def tray_exit(self):
-		if self.is_winws_running():
-			title = "Выход из программы" if self.lang == 'ru' else "Exit"
-			text = (
-				"Обход сейчас активен. Остановить его и выйти?"
-				if self.lang == 'ru'
-				else "Bypass is active. Stop it and exit?"
-			)
+		if self.system == "win32":
+			if self.is_winws_running():
+				title = "Выход из программы" if self.lang == 'ru' else "Exit"
+				text = (
+					"Обход сейчас активен. Остановить его и выйти?"
+					if self.lang == 'ru'
+					else "Bypass is active. Stop it and exit?"
+				)
 
-			msg = QMessageBox(self)
-			msg.setWindowTitle(title)
-			msg.setText(text)
-			msg.setIcon(QMessageBox.Icon.Warning)
+				msg = QMessageBox(self)
+				msg.setWindowTitle(title)
+				msg.setText(text)
+				msg.setIcon(QMessageBox.Icon.Warning)
 
-			if self.lang == 'ru':
-				btn_yes = msg.addButton("Да", QMessageBox.ButtonRole.YesRole)
-				btn_no = msg.addButton("Нет", QMessageBox.ButtonRole.NoRole)
-			else:
-				btn_yes = msg.addButton("Yes", QMessageBox.ButtonRole.YesRole)
-				btn_no = msg.addButton("No", QMessageBox.ButtonRole.NoRole)
+				if self.lang == 'ru':
+					btn_yes = msg.addButton("Да", QMessageBox.ButtonRole.YesRole)
+					btn_no = msg.addButton("Нет", QMessageBox.ButtonRole.NoRole)
+				else:
+					btn_yes = msg.addButton("Yes", QMessageBox.ButtonRole.YesRole)
+					btn_no = msg.addButton("No", QMessageBox.ButtonRole.NoRole)
 
-			msg.exec()
-			if msg.clickedButton() != btn_yes:
-				return
+				msg.exec()
+				if msg.clickedButton() != btn_yes:
+					return
 
 		self._shutdown_and_quit()
 
@@ -12342,7 +12472,7 @@ class MainWindow(QWidget):
 		if not script_path.is_file():
 			raise FileNotFoundError(f"Профиль не найден: {script_path}")
 
-		nfqws_path = Path(self.core_dir) / "linux" / "bin" / "nfqws"
+		nfqws_path = Path(self.core_dir) / "linux" / "nfqws"
 		if not nfqws_path.is_file():
 			raise FileNotFoundError(f"nfqws не найден: {nfqws_path}")
 
@@ -12520,6 +12650,7 @@ class MainWindow(QWidget):
 
 	def is_winws_running(self):
 		try:
+			print("is_winws_running")
 			output = subprocess.check_output(
 				'tasklist /FI "IMAGENAME eq winws.exe" /NH',
 				shell=True,
@@ -12761,31 +12892,31 @@ class MainWindow(QWidget):
 		if getattr(self, "_exiting", False):
 			event.accept()
 			return
+		if self.system == "win32":
+			if self.is_winws_running():
+				title = "Выход из программы" if self.lang == 'ru' else "Exit"
+				text = (
+					"Обход сейчас активен. Остановить его и выйти?"
+					if self.lang == 'ru'
+					else "Bypass is active. Stop it and exit?"
+				)
 
-		if self.is_winws_running():
-			title = "Выход из программы" if self.lang == 'ru' else "Exit"
-			text = (
-				"Обход сейчас активен. Остановить его и выйти?"
-				if self.lang == 'ru'
-				else "Bypass is active. Stop it and exit?"
-			)
+				msg = QMessageBox(self)
+				msg.setWindowTitle(title)
+				msg.setText(text)
+				msg.setIcon(QMessageBox.Icon.Warning)
 
-			msg = QMessageBox(self)
-			msg.setWindowTitle(title)
-			msg.setText(text)
-			msg.setIcon(QMessageBox.Icon.Warning)
+				if self.lang == 'ru':
+					btn_yes = msg.addButton("Да", QMessageBox.ButtonRole.YesRole)
+					btn_no = msg.addButton("Нет", QMessageBox.ButtonRole.NoRole)
+				else:
+					btn_yes = msg.addButton("Yes", QMessageBox.ButtonRole.YesRole)
+					btn_no = msg.addButton("No", QMessageBox.ButtonRole.NoRole)
 
-			if self.lang == 'ru':
-				btn_yes = msg.addButton("Да", QMessageBox.ButtonRole.YesRole)
-				btn_no = msg.addButton("Нет", QMessageBox.ButtonRole.NoRole)
-			else:
-				btn_yes = msg.addButton("Yes", QMessageBox.ButtonRole.YesRole)
-				btn_no = msg.addButton("No", QMessageBox.ButtonRole.NoRole)
-
-			msg.exec()
-			if msg.clickedButton() != btn_yes:
-				event.ignore()
-				return
+				msg.exec()
+				if msg.clickedButton() != btn_yes:
+					event.ignore()
+					return
 
 		self._shutdown_and_quit()
 		event.accept()
