@@ -1,3 +1,5 @@
+<div align="left">
+Данный репозиторий является форком Zapret-GUI для работы на платформе Linux, ниже представлен README оригинального проекта
 <div align="center">
    
 [![Boosty](https://img.shields.io/badge/Поддержать-Boosty-orange?style=for-the-badge)](https://boosty.to/medvedeff)
