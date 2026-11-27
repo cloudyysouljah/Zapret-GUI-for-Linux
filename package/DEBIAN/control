@@ -1,0 +1,10 @@
+Package: ZapretGUI
+Version: 2.1.1
+Section: utils
+Priority: optional
+Depends: libc6, zlib1g
+Architecture: amd64
+Essential: no
+Installed-Size: 72420 # значение из результата команды du -k
+Maintainer: cloudyysouljah
+Description: ZapretGUI for Linux
