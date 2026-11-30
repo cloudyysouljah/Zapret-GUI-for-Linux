@@ -1750,7 +1750,7 @@ class MainWindow(QWidget):
 			'<span style="color:#2ecc71;">Flowseal</span>'
 		)
 		self.powered_lbl_lin = QLabel(
-			'Linux version by <span style="color:#2ecc71;">cloudyysouljah</span>'
+			'Linux worked by <span style="color:#2ecc71;">cloudyysouljah</span>'
 		)
 
 		self.powered_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)

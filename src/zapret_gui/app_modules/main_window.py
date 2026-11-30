@@ -3084,10 +3084,16 @@ class MainWindow(QWidget):
             ' & '
             '<span style="color:#2ecc71;">Flowseal</span>'
         )
+        self.powered_lbl_lin = QLabel(
+            'Linux worked by <span style="color:#2ecc71;">cloudyysouljah</span>'
+        )
 
         self.powered_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.powered_lbl.setObjectName("poweredLabel")
+        self.powered_lbl_lin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.powered_lbl_lin.setObjectName("poweredLabel")
         layout.addWidget(self.powered_lbl)
+        layout.addWidget(self.powered_lbl_lin)
 
         self.blink_on = False
         self.blink_timer = QTimer(self)
