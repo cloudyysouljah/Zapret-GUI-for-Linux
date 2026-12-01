@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 # Zapret GUI для Windows и Linux
 
 Эта версия основана на [Zapret GUI 3.1.1](https://github.com/medvedeff-true/Zapret-GUI/tree/f631ebb0c46421d5989e16ba643574f8b4240c49).
